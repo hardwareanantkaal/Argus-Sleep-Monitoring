@@ -7,6 +7,7 @@ const mqtt = require('./services/mqtt');
 const realtime = require('./services/realtime');
 const live = require('./services/live');
 const sleep = require('./services/sleep');
+const sleepAutoEnd = require('./services/sleepAutoEnd');
 const deviceViews = require('./services/deviceViews');
 const settingsSync = require('./services/settingsSync');
 const commands = require('./services/commands');
@@ -30,6 +31,7 @@ async function main() {
   realtime.attach(server);
   live.start();
   sleep.start();
+  sleepAutoEnd.start();
   settingsSync.start();
   commands.start();
   ota.start();
