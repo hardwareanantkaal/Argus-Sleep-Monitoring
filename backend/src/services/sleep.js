@@ -66,6 +66,9 @@ function fromEvents(st) {
 // A stored session's hypnogram: from its events, or the old per-minute text
 const hypOf = (s) => (s.stages ? fromEvents(s.stages) : s.hyp || '');
 
+// Any minute asleep in the hypnogram, or sleep minutes from the device
+const hasSleep = (r) => /[DL]/.test(r.hyp || '') || (r.sleep_min != null && r.sleep_min > 0);
+
 const ack = (mac, body) => mqtt.publish(mac, 'session/ack', body, { qos: 1 })
   .catch((err) => log.warn({ err: err.message, mac }, 'session ack not sent'));
 
@@ -96,9 +99,24 @@ async function onSession(mac, payload) {
     return ack(mac, { sid, ok: 0, err: v.err });
   }
   const r = v.row;
+  // Was this session closed by the server's auto-end (sleepAutoEnd.js)? Then
+  // a system end_session (requested_by NULL) was sent while it ran.
+  const auto = await db.one(
+    `SELECT 1 AS x FROM device_commands
+      WHERE device_id = $1 AND type = 'end_session' AND requested_by IS NULL AND status IN ('sent', 'acked')
+        AND created_at >= $2 AND created_at <= $3::timestamptz + interval '10 minutes' LIMIT 1`,
+    [dev.id, r.started_at, r.ended_at]);
+  if (auto && !hasSleep(r)) {
+    // An awake-only piece after waking up (phantom presence): not a sleep. Ack, don't store.
+    await db.query(`INSERT INTO device_events (device_id, type, message, data) VALUES ($1, 'session_received', $2, $3)`,
+      [dev.id, `${Math.round((m.end - m.start) / 60)} min awake-only session after waking up, not stored`, JSON.stringify({ sid })]);
+    return ack(mac, { sid });
+  }
   // Only the stage changes are stored (owner, 17 Nov): events in `stages`,
   // `hyp` stays '' and the per-minute letters are left out of `raw` too.
   const { hyp: _perMinute, ...rawNoHyp } = m;
+  // _auto_end: the awake tail after the last sleep is trimmed when the night is read (summarize)
+  if (auto) rawNoHyp._auto_end = 1;
   const ins = await db.query(
     `INSERT INTO sleep_sessions (device_id, sid, started_at, ended_at, timezone, score, sleep_min, wake_min, light_pct,
        deep_pct, oob_min, exits, turns, big_mv_pct, small_mv_pct, apnea, struggles, hr_avg, hr_min, hr_max,
@@ -110,7 +128,7 @@ async function onSession(mac, payload) {
       r.br_avg, r.br_min, r.br_max, r.epoch_s, JSON.stringify(toEvents(r.hyp)), r.fw_version, JSON.stringify(rawNoHyp)]);
   if (ins.rowCount) {
     await db.query(`INSERT INTO device_events (device_id, type, message, data) VALUES ($1, 'session_received', $2, $3)`,
-      [dev.id, `${Math.round((m.end - m.start) / 60)} min`, JSON.stringify({ sid })]);
+      [dev.id, `${Math.round((m.end - m.start) / 60)} min${auto ? ', ended by the server after waking up' : ''}`, JSON.stringify({ sid })]);
   }
   return ack(mac, { sid });
 }
@@ -253,11 +271,21 @@ function summarize(group) {
     }
     hyp += fit(s);
   });
+  // Auto-ended session (sleepAutoEnd.js) at the END of the night: the sensor
+  // kept the session open for a while after the last sleep minute, waiting
+  // for the wake-up to be sure. The night ends at the final awakening, so
+  // that awake/out-of-bed tail is cut off. Mid-night it is kept (real awake time).
+  let end = group[group.length - 1].ended_at;
+  const last = group[group.length - 1];
+  if (last.raw?._auto_end && /[DL]/.test(hypOf(last))) {
+    const tail = hyp.length - hyp.search(/[AO]*$/);
+    hyp = hyp.slice(0, hyp.length - tail);
+    end = new Date(new Date(end).getTime() - tail * epochS * 1000);
+  }
   hyp = refineHyp(hyp, epochS);
   const count = (ch) => [...hyp].filter((x) => x === ch).length;
   const toMin = (n) => Math.round((n * epochS) / 60);
   const start = group[0].started_at;
-  const end = group[group.length - 1].ended_at;
   // One source for every sleep number on the page (17 Nov): the stage events.
   // A session without stages falls back to the device's sleep minutes and
   // its start-end length.

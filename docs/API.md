@@ -148,6 +148,12 @@ Screens: **Sleep history** and **Night detail**. All of this is computed from `s
 - the longest group on a date is the main sleep; the rest are naps
 - **a date with only naps has no main sleep** (owner, 4 Nov): a group counts as a main sleep only if it is **at least 3 h in bed**. Such a date still appears in 4.1 with `hasMainSleep: false`, every main-sleep field `null`, `sessionCount: 0` and its `naps`; it is left out of `averages`, trends and `deviceCard.lastNight`. 4.2 returns the same shape for it.
 
+**Auto-end after waking (9 Dec 2026).** The sensor ends a session only after "out of bed" for `exit_s`, which often never comes (the radar keeps seeing someone), so a night reached the history a day late. The backend now watches the live `state.sess` block and sends `end_session` itself (fw 2.5.1+, `requested_by` NULL):
+- **woke up:** the session has ≥ `AUTO_END_MIN_SLEEP_MIN` (20) min asleep and the stage has been awake for `AUTO_END_AWAKE_MIN` (30) min in a row;
+- **still awake after waking:** for `AUTO_END_AFTER_WAKE_MIN` (180) min after an auto-end, a new session with no sleep is ended after the same awake time. When it arrives it is acked but **not stored** (device event only).
+- A session closed this way is stored with `raw._auto_end = 1`. When it is the **last** session of a night, the awake / out-of-bed tail after the last sleep minute is cut off when the night is read, so the night ends at the final awakening.
+- `AUTO_END_AWAKE_MIN=0` turns it off. Duplicates are still stopped by `UNIQUE (device_id, started_at)`.
+
 | # | Method | Path | Needs | Body → Response |
 |---|---|---|---|---|
 | 4.1 | GET | `/devices/:id/nights?days=14` | `history.view` | → `{device: {tz, place}, nights: [nightCard], averages}`. Newest first. `days` 1–90. Also accepts `?from=2026-10-01&to=2026-10-31` (sleep dates). |
@@ -447,6 +453,8 @@ These are fields the old Firebase site showed. **Live only, never stored.**
     - `wk`: awakenings
     - `tn`: turnovers
     - `sc`: live score
+    - `ob` (fw 2.6.0): last minute's out-of-bed votes, bits 1 distance / 2 no breathing / 4 radar flag / 8 movement
+    - `bd` (fw 2.6.0): learned bed distance in cm (0 = not learned yet)
   - `cmp`: sensor composite
     - `dis`: disturbance 0–3
     - `abn`: struggle, 0 none / 1 normal / 2 abnormal

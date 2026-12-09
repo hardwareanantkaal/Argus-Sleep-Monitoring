@@ -63,4 +63,12 @@ module.exports = {
   factoryMaxBytes: int('FACTORY_MAX_BYTES', 16 * 1024 * 1024),
   fwBaseUrl: (process.env.FW_BASE_URL || process.env.PUBLIC_BASE_URL || 'http://localhost:3100').replace(/\/+$/, ''),
   commandTtlS: int('COMMAND_TTL_S', 30),
+
+  // Auto-end a sleep session after waking (services/sleepAutoEnd.js). The
+  // sensor's own "out of bed" end often never comes, so the night was saved late.
+  autoEnd: {
+    awakeMin: int('AUTO_END_AWAKE_MIN', 30),          // awake this long after sleeping -> end (0 = off)
+    minSleepMin: int('AUTO_END_MIN_SLEEP_MIN', 20),   // only sessions with at least this much sleep
+    afterWakeMin: int('AUTO_END_AFTER_WAKE_MIN', 180), // keep ending awake-only sessions this long after
+  },
 };

@@ -23,7 +23,20 @@
 //                    the awake-in-bed baseline (skipped if no HR lock)
 //   awakening      : sustained movement while asleep
 //   turnover       : brief movement spike while asleep (stays asleep)
-//   session ends   : out of bed/zone for g_set.exit_s (default 5 min)
+//   session ends   : out of bed/zone for g_set.exit_s (default 5 min), or
+//                    2.6.0: FAST_EXIT_EP minutes away from the learned bed
+//                    distance with no breathing signal (strong evidence)
+//
+// 2.6.0 "out of bed" vote (owner, 9 Dec): the radar often keeps "present"
+// after the person gets up (the room is in its view), so a night never ended.
+// Each minute is now voted on four signals:
+//   dist  : distance far from the bed distance learned while lying still
+//   novit : (almost) no breathing/heart reading, which a lying person gives
+//   flag  : the radar's own in-bed flag says "not in bed"
+//   move  : a lot of movement
+// A minute is out of bed when nobody is present, OR flag+move (the 2.5.4
+// "up and about" rule), OR dist plus any other vote. Distance must agree
+// for the new paths, so a still sleeper whose flag drops (2.4.0) is safe.
 #include "types.h"
 #include "config.h"
 #include <time.h>
@@ -34,6 +47,7 @@ static int  nSamp=0, sumRange=0, bursts=0, presCnt=0, bedCnt=0;
 static long sumHR=0;  static int nHR=0;
 static long sumBR=0;  static int nBR=0;
 static int  ssVote[4]={0,0,0,0};          // radar's own eSleepState this epoch: 0 deep 1 light 2 awake 3 none
+static long sumDist=0; static int nDist=0, distOut=0, vitCnt=0;   // 2.6.0 bed-exit evidence
 
 // ---- session state ----
 static bool sOn=false;
@@ -55,6 +69,11 @@ static int  sleepRun=0;                    // asleep minutes since the latest on
 // diagnostics only (sent in the session message, never used for staging):
 // how much the radar's movement range really was while the person lay in bed
 static long mrSum=0; static int mrN=0, mrMin=100, mrQuiet=0, mrVQuiet=0, bedOff=0;
+// 2.6.0 bed-exit evidence
+static int  bedDist=0, bedDistN=0;         // learned bed distance (cm) and how many minutes fed it
+static int  reanchorRun=0;                 // still + breathing minutes "off" the bed distance
+static int  fastRun=0;                     // minutes in a row of dist + no breathing
+static int  lastVotes=0, endBy=0;
 
 // 45% efficiency + 25% deep share (target 25%) + 15% duration (target 7 h)
 // + 15% few awakenings. Clamped 1..99 so a junk-free score is always plausible.
@@ -73,6 +92,14 @@ static void resetSession() {
   sesHR=sesBR=0; sesHRn=sesBRn=0; startTs=0; oobMin=exits=0; startMs=0;
   hrSleep=hrSleepN=0; deepRun=0; deepBad=0; lightSinceDeep=DEEP_REFRACT_EP; sleepRun=0;
   mrSum=0; mrN=0; mrMin=100; mrQuiet=mrVQuiet=0; bedOff=0;
+  bedDist=bedDistN=0; reanchorRun=fastRun=0; lastVotes=0; endBy=0;
+}
+
+static void epochClear() {
+  nSamp = 0; sumRange = 0; bursts = 0;
+  presCnt = bedCnt = 0; sumHR = sumBR = 0; nHR = nBR = 0;
+  memset(ssVote, 0, sizeof(ssVote));
+  sumDist = 0; nDist = distOut = vitCnt = 0;
 }
 
 // dropTrail: minutes spent already-gone before the out-of-bed timeout fired
@@ -95,6 +122,8 @@ static void buildReport(NightReport& r, int dropTrail) {
   r.quietPct = mrN ? mrQuiet  * 100 / mrN : 0;
   r.vQuietPct= mrN ? mrVQuiet * 100 / mrN : 0;
   r.bedOffPct= mrN ? bedOff   * 100 / mrN : 0;
+  r.bedDistCm= bedDistN >= BED_LEARN_EP ? bedDist : 0;
+  r.endBy    = endBy;
   r.startTs  = startTs;
   r.startMs  = startMs;
   r.endMs    = millis() - (uint32_t)dropTrail * 60000UL;   // the moment they left
@@ -125,9 +154,7 @@ void sleepFeed(const SensorData& s, SleepLive& outLive,
   // so the accumulators mix samples that are minutes apart. A staging
   // decision from that mush would be garbage — restart the epoch cleanly.
   if (now - epStart >= epLen * 3) {
-    epStart = now; nSamp = 0; sumRange = 0; bursts = 0;
-    presCnt = bedCnt = 0; sumHR = sumBR = 0; nHR = nBR = 0;
-    memset(ssVote, 0, sizeof(ssVote));
+    epStart = now; epochClear();
   }
 
   nSamp++; sumRange += s.movingRange;
@@ -137,6 +164,11 @@ void sleepFeed(const SensorData& s, SleepLive& outLive,
   if (s.heartRate  > 0) { sumHR += s.heartRate;  nHR++; }
   if (s.breathRate > 0) { sumBR += s.breathRate; nBR++; }
   if (s.sleepState >= 0 && s.sleepState <= 3) ssVote[s.sleepState]++;
+  if (s.presence && s.distance > 0) {
+    sumDist += s.distance; nDist++;
+    if (bedDistN >= BED_LEARN_EP && abs(s.distance - bedDist) > BED_DIST_TOL_CM) distOut++;
+  }
+  if (s.presence && s.rawVital) vitCnt++;
 
   // ---- epoch boundary: one staging decision per "minute" ----
   if (now - epStart >= epLen && nSamp >= 3) {
@@ -163,6 +195,12 @@ void sleepFeed(const SensorData& s, SleepLive& outLive,
     bool quiet     = lying && burstPct <= 4 &&
                      (meanRange <= QUIET_RANGE || (radarSleep && meanRange < WAKE_RANGE));
     bool vQuiet    = quiet && burstPct <= 1 && (meanRange <= 4 || (radarDeep && meanRange <= QUIET_RANGE));
+    // 2.6.0 out-of-bed votes (see the top of this file)
+    int  epDist    = nDist ? (int)(sumDist / nDist) : 0;
+    bool vDist     = bedDistN >= BED_LEARN_EP && nDist >= 3 && distOut * 2 > nDist;
+    bool vNoVital  = vitCnt * 100 < nSamp * NO_VITAL_PCT;
+    bool vFlag     = present && !inbed;
+    bool vMove     = meanRange >= WAKE_RANGE || burstPct >= 13;
 
     if (!sOn) {
       if (inbed) {                              // ---- session begins ----
@@ -177,8 +215,13 @@ void sleepFeed(const SensorData& s, SleepLive& outLive,
       // night never ended because presence never dropped after getting up
       // (room in the radar's view). A still sleeper (flag drops, no movement)
       // is not affected; it needs exit_s minutes of this in a row to end.
-      bool upAbout = present && !inbed && (meanRange >= WAKE_RANGE || burstPct >= 13);
-      if (!present || upAbout) {                // out of bed / out of zone / up and about
+      bool upAbout = vFlag && vMove;
+      // 2.6.0: away from the bed distance plus one more sign (no breathing,
+      // radar "not in bed", or a lot of movement)
+      bool offBed  = present && vDist && (vNoVital || vFlag || vMove);
+      lastVotes = (vDist ? 1 : 0) | (vNoVital ? 2 : 0) | (vFlag ? 4 : 0) | (vMove ? 8 : 0);
+      fastRun = present && vDist && vNoVital ? fastRun + 1 : 0;
+      if (!present || upAbout || offBed) {      // out of bed / out of zone / up and about
         if (oobRun == 0) exits++;
         oobRun++; awakeMin++; oobMin++;
         if (stage == 0) lightSinceDeep = 0;
@@ -186,6 +229,21 @@ void sleepFeed(const SensorData& s, SleepLive& outLive,
       } else {
         oobRun = 0;
         if (!inbed) bedOff++;                   // diagnostics: present but radar says "not in bed"
+        // 2.6.0: learn the bed distance from minutes that are clearly "lying
+        // in bed": quiet, breathing visible and the radar's flag on
+        bool lyingSure = inbed && quiet && !vNoVital && epDist > 0;
+        if (lyingSure && !vDist) {
+          bedDist = bedDistN ? (bedDist * 7 + epDist) / 8 : epDist;
+          if (bedDistN < 1000) bedDistN++;
+          reanchorRun = 0;
+        } else if (vDist && quiet && !vNoVital && epDist > 0) {
+          // still and breathing, yet "away" from the bed: the learned distance was
+          // wrong (e.g. sat on the edge at first). After a while, learn it again.
+          if (++reanchorRun >= BED_REANCHOR_EP) {
+            LOG.printf("[SLEEP] bed distance re-learned: %d -> %d cm\n", bedDist, epDist);
+            bedDist = epDist; bedDistN = BED_LEARN_EP; reanchorRun = 0;
+          }
+        } else reanchorRun = 0;
         {                                       // diagnostics: movement while lying in bed
           mrSum += meanRange; mrN++; mrMin = min(mrMin, meanRange);
           if (quiet) mrQuiet++;
@@ -273,7 +331,10 @@ void sleepFeed(const SensorData& s, SleepLive& outLive,
           }
         }
       }
-      if (oobRun >= max(1, g_set.exit_s / SLEEP_EPOCH_SEC)) {               // ---- auto end ----
+      bool fastExit = fastRun >= FAST_EXIT_EP && oobRun >= FAST_EXIT_EP;
+      if (oobRun >= max(1, g_set.exit_s / SLEEP_EPOCH_SEC) || fastExit) {   // ---- auto end ----
+        endBy = fastExit && oobRun < max(1, g_set.exit_s / SLEEP_EPOCH_SEC) ? 2 : 1;
+        if (endBy == 2) LOG.printf("[SLEEP] bed exit: %d min away from the bed (%d cm) with no breathing\n", oobRun, bedDist);
         // Keep every session that was long enough, EVEN with 0 minutes asleep:
         // a long "all awake" session is real data (and tells us the staging
         // missed the sleep). It used to be thrown away here, silently.
@@ -289,12 +350,11 @@ void sleepFeed(const SensorData& s, SleepLive& outLive,
     // night never reached the server. Close it after SESSION_MAX_MIN.
     if (sOn && !repReady && bedMin >= SESSION_MAX_MIN) {
       LOG.printf("[SLEEP] session open %d min, closing it (safety limit)\n", bedMin);
+      endBy = 3;
       buildReport(outRep, oobRun); repReady = true;
       resetSession();
     }
-    epStart = now; nSamp = 0; sumRange = 0; bursts = 0;
-    presCnt = bedCnt = 0; sumHR = sumBR = 0; nHR = nBR = 0;
-    memset(ssVote, 0, sizeof(ssVote));
+    epStart = now; epochClear();
   }
 
   // 2.5.1 "End session" from the panel (end_session command), like the
@@ -302,6 +362,7 @@ void sleepFeed(const SensorData& s, SleepLive& outLive,
   if (g_endSession) {
     g_endSession = false;
     if (sOn && bedMin - oobRun >= 1) {
+      endBy = 4;
       buildReport(outRep, oobRun); repReady = true;
       LOG.printf("[SLEEP] session ended by the user (%d min in bed)\n", bedMin - oobRun);
     } else if (sOn) LOG.println(F("[SLEEP] session ended by the user, under 1 min, discarded"));
@@ -315,4 +376,7 @@ void sleepFeed(const SensorData& s, SleepLive& outLive,
   outLive.onsetMin= onset;   outLive.wakes    = wakes;  outLive.turns = turns;
   outLive.score   = scoreOf(bedMin, deepMin + lightMin, deepMin, wakes);
   outLive.start   = startTs;
+  outLive.oobNow  = sOn && oobRun > 0;
+  outLive.bedDist = bedDistN >= BED_LEARN_EP ? bedDist : 0;
+  outLive.oobVotes= sOn ? lastVotes : 0;
 }

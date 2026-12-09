@@ -129,6 +129,10 @@ void sensorTask(void*) {
       if (rawBR >=  6 && rawBR <=  30) brSm.push(rawBR); else brSm.noData();
     }
     cur.heartRate  = hrSm.value();
+    // 2.6.0: breathing/heart seen at all this poll, NOT gated by the in-bed flag,
+    // for the out-of-bed vote (Sleep.ino). ⚠ check on a real board that the
+    // C1001 reports 0/garbage (not the last value) when nobody lies there.
+    cur.rawVital = cur.presence && ((rawBR >= 6 && rawBR <= 30) || (rawHR >= 40 && rawHR <= 180));
     cur.breathRate = brSm.value();
 
     v = rep1(0x81, 0x81); if (v < 0) v = hu.getBreatheState();             upd(cur.breathState, v, 1, 4);
@@ -201,7 +205,8 @@ void sensorTask(void*) {
     if (millis() - lastSess >= 60000UL) {
       lastSess = millis();
       SessSample sm;
-      sm.stage = !lv.active ? 3 : (cur.presence ? (uint8_t)lv.stage : 4);   // 4 = out of bed
+      // 4 = out of bed: the engine's minute vote (2.6.0), not just "nobody present"
+      sm.stage = !lv.active ? 3 : (cur.presence && !lv.oobNow ? (uint8_t)lv.stage : 4);
       sm.hr    = (uint8_t)cur.heartRate;
       sm.br    = (uint8_t)cur.breathRate;
       if (sessN < SESS_MAX) sessBuf[(sessStart + sessN++) % SESS_MAX] = sm;

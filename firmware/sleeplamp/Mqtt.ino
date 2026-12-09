@@ -180,6 +180,10 @@ static void sessionStore(const SessionOut& s) {
   // range while in bed vs the engine's limits (quiet <= QUIET_RANGE, very quiet <= 4)
   d["mr_avg"] = r.mrAvg;    d["mr_min"] = r.mrMin;
   d["quiet_pct"] = r.quietPct; d["vquiet_pct"] = r.vQuietPct; d["bed_off_pct"] = r.bedOffPct;
+  // 2.6.0: learned bed distance (cm) and why the session ended
+  static const char* const endWhy[5] = {"", "exit_timeout", "fast_exit", "safety_limit", "end_session"};
+  d["bed_cm"] = r.bedDistCm;
+  if (r.endBy > 0 && r.endBy < 5) d["end_by"] = endWhy[r.endBy];
   d["hyp"] = s.hyp;         d["epoch_s"] = HYP_EPOCH_S;  d["fw"] = FW_VERSION;
   String out; serializeJson(d, out);
   if (out.length() >= 4000) {                               // broker limit 4096
@@ -383,11 +387,11 @@ static void publishState(const SensorData& s, const SleepLive& lv) {
   if (lv.active && n < (int)sizeof(b)) {
     n += snprintf(b + n, sizeof(b) - n,
       ",\"sess\":{\"st\":%d,\"start\":%lu,\"bed\":%d,\"slp\":%d,\"dp\":%d,\"lt\":%d,\"aw\":%d,"
-      "\"on\":%d,\"wk\":%d,\"tn\":%d,\"sc\":%d}"
+      "\"on\":%d,\"wk\":%d,\"tn\":%d,\"sc\":%d,\"ob\":%d,\"bd\":%d}"
       ",\"cmp\":{\"dis\":%d,\"abn\":%d,\"rat\":%d,\"resp\":%d,\"hr\":%d,\"apn\":%d,\"turn\":%d,\"lg\":%d,\"mn\":%d}"
       ",\"ngt\":{\"sc\":%d,\"slp\":%d,\"wk\":%d,\"sh\":%d,\"dp\":%d,\"oob\":%d,\"ex\":%d,\"tn\":%d,\"resp\":%d,\"hr\":%d,\"apn\":%d}",
       lv.stage, (unsigned long)lv.start, lv.bedMin, lv.sleepMin, lv.deepMin, lv.lightMin, lv.awakeMin,
-      max(0, lv.onsetMin), lv.wakes, lv.turns, lv.score,
+      max(0, lv.onsetMin), lv.wakes, lv.turns, lv.score, lv.oobVotes, lv.bedDist,
       s.disturbance, s.abnormal, s.rating, s.cResp, s.cHeart, s.cApnea, s.cTurn, s.cLarge, s.cMinor,
       s.sScore, s.sSleepTime, s.sWake, s.sShallow, s.sDeep, s.sOOB, s.sExit, s.sTurn, s.sResp, s.sHeart, s.sApnea);
   }

@@ -15,6 +15,7 @@ struct SensorData {
   // live human (radar)
   int presence=0, motion=0, movingRange=0, distance=0;
   int heartRate=0, breathRate=0, breathState=4;
+  int rawVital=0;      // 2.6.0: radar gave a breathing/heart reading this poll, whatever its in-bed flag says
   // live sleep (radar)
   int inBed=0, sleepState=3, wakeDur=0, lightDur=0, deepDur=0, quality=0;
   int disturbance=3, rating=0, abnormal=0;
@@ -38,6 +39,9 @@ struct SleepLive {
   int  bedMin=0, sleepMin=0, deepMin=0, lightMin=0, awakeMin=0;
   int  onsetMin=-1, wakes=0, turns=0, score=0;   // score = live estimate
   uint32_t start = 0;                            // session start, Unix UTC (0 = unknown)
+  bool oobNow = false;                           // 2.6.0: the last minute counted as out of bed
+  int  bedDist = 0;                              // learned bed distance, cm (0 = not learned yet)
+  int  oobVotes = 0;                             // last minute's out-of-bed votes: 1 dist, 2 no breathing, 4 radar flag, 8 movement
 };
 
 struct NightReport {
@@ -48,6 +52,8 @@ struct NightReport {
   int  onsetMin=0, wakes=0, turns=0, avgHR=0, avgBR=0, apnea=0, score=0;
   int  mrAvg=0, mrMin=0, quietPct=0, vQuietPct=0;  // diagnostics: movement range in bed
   int  bedOffPct=0;                                // diagnostics: % present minutes the radar said "not in bed"
+  int  bedDistCm=0;                                // 2.6.0 diagnostics: learned bed distance
+  int  endBy=0;                                    // 2.6.0: 1 exit timeout, 2 fast exit, 3 safety limit, 4 end_session command
 };
 
 // One finished session, ready to become a <p>/<d>/session message
