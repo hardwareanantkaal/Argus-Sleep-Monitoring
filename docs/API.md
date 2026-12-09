@@ -453,6 +453,8 @@ These are fields the old Firebase site showed. **Live only, never stored.**
     - `wk`: awakenings
     - `tn`: turnovers
     - `sc`: live score
+    - `ob` (fw 2.6.0): last minute's out-of-bed votes, bits 1 distance / 2 no breathing / 4 radar flag / 8 movement
+    - `bd` (fw 2.6.0): learned bed distance in cm (0 = not learned yet)
   - `cmp`: sensor composite
     - `dis`: disturbance 0–3
     - `abn`: struggle, 0 none / 1 normal / 2 abnormal

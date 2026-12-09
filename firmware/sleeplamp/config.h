@@ -64,12 +64,18 @@
 #define QUIET_RANGE        8   // mean movement <= this = quiet minute
 #define WAKE_RANGE        14   // mean movement >= this while asleep = awakening
 #define BURST_RANGE       30   // single-sample movement spike
+// 2.6.0 bed-exit evidence (Sleep.ino "out of bed" vote). ⚠ tune on a real board.
+#define BED_DIST_TOL_CM   40   // further than this from the learned bed distance = off the bed
+#define BED_LEARN_EP       3   // quiet, breathing, radar-in-bed minutes before the bed distance is trusted
+#define BED_REANCHOR_EP   15   // still + breathing but "off the bed" this long -> the bed distance was wrong, re-learn
+#define NO_VITAL_PCT      20   // breathing/HR in fewer than this % of a minute's polls = "no breathing"
+#define FAST_EXIT_EP       2   // off the bed distance AND no breathing this many minutes -> end at once
 #define AUTO_SAVE_MIN     25   // default for the server setting min_sess (minutes)
 #define HYP_BLOCK_MIN      1   // hypnogram: one character per minute (2.4.0; was 5)
 
 // ---------------- misc ----------------
 // MUST match the version you type when uploading the .bin for OTA, or the
 // device reports the update as failed ("expected vX but running vY").
-#define FW_VERSION      "2.5.4"
+#define FW_VERSION      "2.6.0"
 #define SERIAL_PRINT_MS 2000
 #define LOG_RING_BYTES  8192      // recent log kept in RAM for the `logs` command

@@ -156,6 +156,10 @@ This is the **only sleep data we store**. One message per session (bed entry →
 | `epoch_s` | Length of one hypnogram character in seconds: 300 (default if missing) or 60 | firmware |
 | `hyp` | **Hypnogram**: one character per `epoch_s` (5 min by default) (`D` deep, `L` light, `A` awake, `O` out of bed) | firmware samples `ss` |
 | `fw` | Firmware version that produced it | firmware |
+| `bed_cm` | (fw 2.6.0, diagnostics) Learned bed distance in cm, 0 if never learned | firmware |
+| `end_by` | (fw 2.6.0, diagnostics) Why the session ended: `exit_timeout`, `fast_exit`, `safety_limit`, `end_session` | firmware |
+
+**Bed exit (fw 2.6.0):** each minute is voted on four signals: distance far (> 40 cm) from the bed distance learned while lying still and breathing, no breathing/heart reading, the radar's own in-bed flag off, and a lot of movement. A minute is out of bed when nobody is present, OR flag off + movement (2.5.4 rule), OR distance off + any other vote. The session ends after `exit_s` of such minutes, or after only 2 minutes when distance off AND no breathing agree. ⚠ Check on a real board that the C1001's raw breathing/heart value drops to 0 when nobody lies there. Host simulation: `bash firmware/test/run_bed_exit_sim.sh`.
 
 **Why the hypnogram (`hyp`):** it draws the sleep-stage timeline on the night detail screen. An 8 h night is only 96 characters, so it's still a summary and not raw data. The whole message is under 1 KB, well inside the broker's 4 KB limit.
 
